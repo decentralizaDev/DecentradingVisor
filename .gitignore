@@ -1,0 +1,20 @@
+# Python
+backend/venv/
+backend/.venv/
+venv/
+.venv/
+__pycache__/
+*.pyc
+
+# Node
+node_modules/
+frontend/dist/
+
+# Secretos (por si agregas API keys en el futuro, ej. acciones)
+.env
+.env.*
+
+# Sistema y editor
+.DS_Store
+Thumbs.db
+*.sublime-workspace
