@@ -6,7 +6,7 @@ import { computeSqueeze } from "../indicators/squeeze.js";
 import { computeADX } from "../indicators/adx.js";
 
 export const SIGNAL_DEFAULTS = {
-  on: true,
+  on: false,
   showStats: true,
   color: "#00e676",
   // F1: barras consecutivas de momentum negativo que va subiendo (rojo claro)
