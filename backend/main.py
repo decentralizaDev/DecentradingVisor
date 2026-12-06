@@ -3,11 +3,13 @@ Los pares que Binance no lista (por ejemplo Monero) se piden a Kraken, también 
 import asyncio
 import json
 from datetime import datetime
+from pathlib import Path
 
 import httpx
 import websockets
 from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.staticfiles import StaticFiles
 
 # data-api.binance.vision es el endpoint público solo de market data
 BINANCE_REST = "https://data-api.binance.vision/api/v3"
@@ -223,3 +225,11 @@ async def kline_stream(ws: WebSocket, symbol: str, interval: str):
             pump_task.cancel()
     except Exception:
         await ws.close()
+
+
+# ---------- Frontend (producción) ----------
+# Tras `npm run build`, FastAPI sirve la carpeta frontend/dist en la misma URL que la API.
+# Va al final para que /api y /ws tengan prioridad. En desarrollo (sin dist) no se monta nada.
+DIST = Path(__file__).resolve().parent.parent / "frontend" / "dist"
+if DIST.is_dir():
+    app.mount("/", StaticFiles(directory=DIST, html=True), name="frontend")
