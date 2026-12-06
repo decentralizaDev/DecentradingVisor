@@ -70,21 +70,33 @@ export default function DrawingLayer({ api, symbol, tool, onToolChange, color, o
     };
     // riesgo de long/short dentro de la zona de osciladores: ~20 px en esa escala
     const oscAtr = (y) => Math.abs((v.osc.price(y) ?? 0) - (v.osc.price(y - 20) ?? 0)) / 1.5;
-    const hitTest = (x, y) => {
+    // fat = true con el dedo: puntos de control más grandes y tolerancia extra alrededor del toque
+    const hitTest = (x, y, fat = false) => {
       const sel = selected();
       if (sel) {
         const hs = handlesOf(sel, v);
+        const hr = fat ? 22 : 8;
         for (let i = 0; i < hs.length; i++)
-          if (Math.hypot(hs[i].x - x, hs[i].y - y) <= 8) return { d: sel, handle: i };
+          if (Math.hypot(hs[i].x - x, hs[i].y - y) <= hr) return { d: sel, handle: i };
       }
       for (let i = st.drawings.length - 1; i >= 0; i--)
         if (hitShape(st.drawings[i], x, y, v)) return { d: st.drawings[i], handle: null };
+      if (fat) {
+        for (let a = 0; a < 8; a++) {
+          const px = x + 14 * Math.cos((a * Math.PI) / 4), py = y + 14 * Math.sin((a * Math.PI) / 4);
+          for (let i = st.drawings.length - 1; i >= 0; i--)
+            if (hitShape(st.drawings[i], px, py, v)) return { d: st.drawings[i], handle: null };
+        }
+      }
       return null;
     };
 
     // ---- eventos
     const onDown = (e) => {
-      if (e.button !== 0) return;
+      st.claim = false;
+      if (e.pointerType === "mouse" && e.button !== 0) return;
+      if (!e.isPrimary) return; // segundo dedo (pinch): lo maneja el gráfico
+      const touch = e.pointerType !== "mouse";
       const m = local(e);
       if (!inPlot(m)) return;
       const pane = v.paneAt(m.y, m.h);
@@ -94,6 +106,7 @@ export default function DrawingLayer({ api, symbol, tool, onToolChange, color, o
 
       if (t !== "cursor") {
         e.stopPropagation(); e.preventDefault();
+        st.claim = true; st.pid = e.pointerId;
         snapshot();
         // ancho inicial de ~240 px para que las etiquetas quepan, sea cual sea el zoom
         const ppb = Math.abs(v.x(pt.time + v.barSec()) - v.x(pt.time)) || 5;
@@ -111,9 +124,10 @@ export default function DrawingLayer({ api, symbol, tool, onToolChange, color, o
         return;
       }
 
-      const hit = hitTest(m.x, m.y);
+      const hit = hitTest(m.x, m.y, touch);
       if (!hit) { if (st.selectedId) select(null); return; } // deja pasar el pan del gráfico
       e.stopPropagation(); e.preventDefault();
+      st.claim = true; st.pid = e.pointerId;
       snapshot();
       select(hit.d.id);
       const hp = pointAt(m.x, m.y, hit.d.pane) || pt;
@@ -125,9 +139,10 @@ export default function DrawingLayer({ api, symbol, tool, onToolChange, color, o
 
     const onMove = (e) => {
       const dr = st.drag;
+      if (dr && e.pointerId !== st.pid) return;
       const m = local(e);
       if (!dr) {
-        if (!host.contains(e.target)) return;
+        if (e.pointerType !== "mouse" || !host.contains(e.target)) return; // el hover solo existe con mouse
         const over = toolRef.current === "cursor" && inPlot(m) && !!hitTest(m.x, m.y);
         host.classList.toggle("over-drawing", over);
         return;
@@ -154,9 +169,10 @@ export default function DrawingLayer({ api, symbol, tool, onToolChange, color, o
       bump();
     };
 
-    const onUp = () => {
+    const onUp = (e) => {
+      if (e.pointerType === "mouse") st.claim = false; // con dedo se libera en touchend
       const dr = st.drag;
-      if (!dr) return;
+      if (!dr || e.pointerId !== st.pid) return;
       st.drag = null;
       if (dr.mode === "create") {
         if (isTooSmall(dr.d, v)) {
@@ -206,10 +222,22 @@ export default function DrawingLayer({ api, symbol, tool, onToolChange, color, o
     };
 
     // captura en el contenedor: si el click es nuestro, el gráfico no hace pan
-    host.addEventListener("mousedown", onDown, true);
-    window.addEventListener("mousemove", onMove);
-    window.addEventListener("mouseup", onUp);
+    // Pointer Events: un solo código para mouse, dedo y lápiz táctil
+    host.addEventListener("pointerdown", onDown, true);
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onUp);
     window.addEventListener("keydown", onKey);
+    // El gráfico escucha eventos de mouse y de touch por su cuenta: mientras el gesto es nuestro
+    // (dibujar o mover un dibujo) se los cortamos para que no haga pan al mismo tiempo.
+    const block = (e) => {
+      if (!st.claim) return;
+      e.stopPropagation();
+      if (e.cancelable) e.preventDefault();
+      if (e.type === "touchend" || e.type === "touchcancel") st.claim = false;
+    };
+    const BLOCK = ["mousedown", "touchstart", "touchmove", "touchend", "touchcancel"];
+    BLOCK.forEach((t) => host.addEventListener(t, block, { capture: true, passive: false }));
     if (layerRef) layerRef.current = { deleteSelected, clearAll, undo };
 
     // ---- bucle de render (solo repinta si algo cambió)
@@ -258,10 +286,12 @@ export default function DrawingLayer({ api, symbol, tool, onToolChange, color, o
 
     return () => {
       cancelAnimationFrame(raf);
-      host.removeEventListener("mousedown", onDown, true);
-      window.removeEventListener("mousemove", onMove);
-      window.removeEventListener("mouseup", onUp);
+      host.removeEventListener("pointerdown", onDown, true);
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onUp);
       window.removeEventListener("keydown", onKey);
+      BLOCK.forEach((t) => host.removeEventListener(t, block, true));
       host.classList.remove("over-drawing");
       if (layerRef) layerRef.current = null;
     };
