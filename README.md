@@ -10,6 +10,7 @@ A personal, TradingView-style charting app built on **public market data**. No A
 
 ## Features
 
+- **touch support
 - **Live candlestick chart** with optional volume and real-time updates over WebSocket.
 - **Market list:** top 60 USDT pairs on Binance by 24h volume, plus Monero (XMRUSDT) from Kraken. Collapsible with the ☰ button.
 - **Pair search:** filters as you type and ignores case, spaces, `/` and `-` (`btc usdt`, `BTC/USDT` and `btcusdt` all match). Clear with × or `Esc`.

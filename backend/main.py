@@ -1,7 +1,9 @@
 """Backend: proxy REST + relay WebSocket hacia Binance (datos públicos, sin API key).
+Acciones, ETFs, oro, petróleo, etc. salen de Binance Futures (contratos "TradFi").
 Los pares que Binance no lista (por ejemplo Monero) se piden a Kraken, también público."""
 import asyncio
 import json
+import time
 from datetime import datetime
 from pathlib import Path
 
@@ -14,6 +16,12 @@ from fastapi.staticfiles import StaticFiles
 # data-api.binance.vision es el endpoint público solo de market data
 BINANCE_REST = "https://data-api.binance.vision/api/v3"
 BINANCE_WS = "wss://stream.binance.com:9443/ws"
+
+# Binance Futures (también público). Desde 2026 las velas en vivo van por la ruta /market
+FUTURES_REST = "https://fapi.binance.com/fapi/v1"
+FUTURES_WS = "wss://fstream.binance.com/market/ws"
+
+CRYPTO_LIMIT = 150  # cuántas criptos (las de más volumen) salen en la lista
 
 KRAKEN_REST = "https://api.kraken.com/0/public"
 KRAKEN_WS = "wss://ws.kraken.com/v2"
@@ -125,11 +133,36 @@ async def kraken_stream(symbol: str, interval: str):
                 }
 
 
+# ---------- Binance Futures (TradFi) ----------
+
+tradfi_cache = {"data": {}, "expires": 0.0, "error": None}
+
+
+async def get_tradfi() -> dict:
+    """{símbolo: "acciones" | "materias"}. Se guarda 1 hora; si falla, se reintenta al minuto."""
+    if time.time() < tradfi_cache["expires"]:
+        return tradfi_cache["data"]
+    try:
+        r = await client.get(f"{FUTURES_REST}/exchangeInfo")
+        r.raise_for_status()
+        tradfi_cache["data"] = {
+            s["symbol"]: "materias" if s.get("underlyingType") in ("COMMODITY", "FX") else "acciones"
+            for s in r.json()["symbols"]
+            if s.get("contractType") == "TRADIFI_PERPETUAL"
+            and s.get("status") == "TRADING"
+            and s.get("quoteAsset") == "USDT"
+        }
+        tradfi_cache.update(expires=time.time() + 3600, error=None)
+    except Exception as e:
+        tradfi_cache.update(expires=time.time() + 60, error=str(e))
+    return tradfi_cache["data"]
+
+
 # ---------- Binance ----------
 
-async def binance_stream(symbol: str, interval: str):
-    """Generador de velas en vivo desde el stream de Binance."""
-    url = f"{BINANCE_WS}/{symbol.lower()}@kline_{interval}"
+async def binance_stream(symbol: str, interval: str, base: str = BINANCE_WS):
+    """Generador de velas en vivo desde Binance (spot o futuros: mismo formato)."""
+    url = f"{base}/{symbol.lower()}@kline_{interval}"
     async with websockets.connect(url) as upstream:
         async for raw in upstream:
             k = json.loads(raw)["k"]
@@ -146,21 +179,29 @@ async def binance_stream(symbol: str, interval: str):
 
 # ---------- Rutas ----------
 
+def ticker_row(t: dict, kind: str) -> dict:
+    return {
+        "symbol": t["symbol"],
+        "price": float(t["lastPrice"]),
+        "change": float(t["priceChangePercent"]),
+        "type": kind,
+    }
+
+
+def by_volume(t: dict) -> float:
+    return float(t["quoteVolume"])
+
+
 @app.get("/api/symbols")
 async def symbols():
-    """Pares USDT en trading, ordenados por volumen de 24h, más los pares extra de Kraken."""
+    """Criptos (spot, por volumen de 24h), Kraken, y acciones y materias primas (futuros)."""
     r = await client.get(f"{BINANCE_REST}/ticker/24hr")
     r.raise_for_status()
-    data = [t for t in r.json() if t["symbol"].endswith("USDT")]
-    data.sort(key=lambda t: float(t["quoteVolume"]), reverse=True)
-    out = [
-        {
-            "symbol": t["symbol"],
-            "price": float(t["lastPrice"]),
-            "change": float(t["priceChangePercent"]),
-        }
-        for t in data[:60]
-    ]
+    tradfi = await get_tradfi()
+    data = [t for t in r.json() if t["symbol"].endswith("USDT") and t["symbol"] not in tradfi]
+    data.sort(key=by_volume, reverse=True)
+    out = [ticker_row(t, "cripto") for t in data[:CRYPTO_LIMIT]]
+
     have = {s["symbol"] for s in out}
     for sym in EXTRA:
         if sym in have:
@@ -168,10 +209,26 @@ async def symbols():
         try:
             item = await kraken_ticker(sym)
             if item:
-                out.append(item)
+                out.append({**item, "type": "cripto"})
         except Exception:
             pass  # si Kraken falla o el par no existe, simplemente no aparece en la lista
+
+    if tradfi:
+        try:
+            f = await client.get(f"{FUTURES_REST}/ticker/24hr")
+            f.raise_for_status()
+            rows = sorted((t for t in f.json() if t["symbol"] in tradfi), key=by_volume, reverse=True)
+            out += [ticker_row(t, tradfi[t["symbol"]]) for t in rows]
+        except Exception as e:
+            tradfi_cache["error"] = str(e)  # las criptos se muestran igual
     return out
+
+
+@app.get("/api/status")
+async def status():
+    """Diagnóstico: dice si el servidor puede usar Binance Futures."""
+    tradfi = await get_tradfi()
+    return {"tradfi_symbols": len(tradfi), "error": tradfi_cache["error"]}
 
 
 @app.get("/api/klines")
@@ -181,8 +238,9 @@ async def klines(symbol: str = "BTCUSDT", interval: str = "1h", limit: int = 500
     symbol = symbol.upper()
     if symbol in EXTRA:
         return await kraken_klines(symbol, interval, min(limit, 1000))
+    base = FUTURES_REST if symbol in await get_tradfi() else BINANCE_REST
     r = await client.get(
-        f"{BINANCE_REST}/klines",
+        f"{base}/klines",
         params={"symbol": symbol, "interval": interval, "limit": min(limit, 1000)},
     )
     if r.status_code != 200:
@@ -202,13 +260,18 @@ async def klines(symbol: str = "BTCUSDT", interval: str = "1h", limit: int = 500
 
 @app.websocket("/ws/{symbol}/{interval}")
 async def kline_stream(ws: WebSocket, symbol: str, interval: str):
-    """Reenvía las velas en vivo (Binance o Kraken, según el símbolo) al navegador."""
+    """Reenvía las velas en vivo (Binance spot, Binance Futures o Kraken, según el símbolo) al navegador."""
     if interval not in INTERVALS:
         await ws.close(code=1008)
         return
     await ws.accept()
     symbol = symbol.upper()
-    source = kraken_stream(symbol, interval) if symbol in EXTRA else binance_stream(symbol, interval)
+    if symbol in EXTRA:
+        source = kraken_stream(symbol, interval)
+    elif symbol in await get_tradfi():
+        source = binance_stream(symbol, interval, FUTURES_WS)
+    else:
+        source = binance_stream(symbol, interval)
     try:
         async def pump():
             async for candle in source:
