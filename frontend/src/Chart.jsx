@@ -13,7 +13,7 @@ const TREND_UP = "#00e676";
 const TREND_DOWN = "#f23645";
 
 // Segundos por vela de cada intervalo, y cuántas velas vacías se proyectan al futuro
-const STEP = { "1m": 60, "5m": 300, "15m": 900, "1h": 3600, "4h": 14400, "1d": 86400, "1w": 604800 };
+const STEP = { "1m": 60, "5m": 300, "15m": 900, "1h": 3600, "4h": 14400, "1d": 86400, "1w": 604800, "1M": 2629800 }; // 1M: promedio, los meses no duran igual
 const FUTURE_BARS = 120;
 
 export default function Chart({
@@ -154,7 +154,14 @@ export default function Chart({
     if (!c.length || !STEP[interval]) { s.future.setData([]); return; }
     const last = c[c.length - 1].time;
     const pts = [];
-    for (let i = 1; i <= FUTURE_BARS; i++) pts.push({ time: last + i * STEP[interval] });
+    const d = new Date(last * 1000);
+    for (let i = 1; i <= FUTURE_BARS; i++) {
+      // en mensual se avanza por calendario (día 1 de cada mes, UTC)
+      const time = interval === "1M"
+        ? Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + i, 1) / 1000
+        : last + i * STEP[interval];
+      pts.push({ time });
+    }
     s.future.setData(pts);
   };
 
@@ -229,6 +236,7 @@ export default function Chart({
         if (!data.length) return;
         const d = priceDigits(data[data.length - 1].close);
         candle.applyOptions({ priceFormat: { type: "price", precision: d, minMove: 1 / 10 ** d } });
+        data.barSec = STEP[interval]; // respaldo para los dibujos si solo hay una vela
         candlesRef.current = data;
         candle.setData(data);
         volume.setData(data.map((c) => ({ time: c.time, value: c.volume, color: volColor(c) })));

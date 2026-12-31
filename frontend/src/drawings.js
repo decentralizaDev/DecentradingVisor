@@ -16,7 +16,7 @@ const fmt = (p) =>
   
 /* ---------- tiempo <-> índice lógico (funciona también en el futuro) ---------- */
 function barSeconds(c) {
-  return c.length > 1 ? (c[c.length - 1].time - c[0].time) / (c.length - 1) : 60;
+  return c.length > 1 ? (c[c.length - 1].time - c[0].time) / (c.length - 1) : c.barSec || 60;
 }
 
 function timeToLogical(c, t) {
@@ -88,7 +88,8 @@ export function createDrawing(type, pt, color, { barSec, atr, bars = 25 }) {
   if (type === "line" || type === "arrow" || type === "rect")
     return { ...base, points: [{ ...pt }, { ...pt }] };
   // long / short: riesgo = 1.5 ATR, objetivo = 2R
-  const risk = (atr || pt.price * 0.006) * 1.5;
+  // tope de 30%: en mensual el ATR es enorme y podía dejar stop o target en precios negativos
+  const risk = Math.min((atr || pt.price * 0.006) * 1.5, pt.price * 0.3);
   const dir = type === "long" ? 1 : -1;
   return {
     ...base,

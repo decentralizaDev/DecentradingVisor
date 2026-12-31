@@ -6,7 +6,7 @@ import { useSettings } from "./settings.js";
 import { COLORS, hasColor } from "./drawings.js";
 import { priceDigits } from "./format.js";
 
-const INTERVALS = ["1m", "5m", "15m", "1h", "4h", "1d", "1w"];
+const INTERVALS = ["1m", "5m", "15m", "1h", "4h", "1d", "1w", "1M"];
 
 // Mínimo 2 decimales; en monedas baratas (PEPE, SHIB) llega hasta 8
 const fmt = (n) =>

@@ -4,7 +4,7 @@ Los pares que Binance no lista (por ejemplo Monero) se piden a Kraken, también 
 import asyncio
 import json
 import time
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 
 import httpx
@@ -34,8 +34,8 @@ EXTRA = {
     "XMRUSDT": {"rest": "XMRUSDT", "ws": "XMR/USDT"},
 }
 
-INTERVALS = {"1m", "5m", "15m", "30m", "1h", "4h", "1d", "1w"}
-# Intervalos de Kraken, en minutos
+INTERVALS = {"1m", "5m", "15m", "30m", "1h", "4h", "1d", "1w", "1M"}
+# Intervalos de Kraken, en minutos (no tiene mensual: 1M se arma con velas diarias)
 KRAKEN_INTERVALS = {"1m": 1, "5m": 5, "15m": 15, "30m": 30, "1h": 60, "4h": 240, "1d": 1440, "1w": 10080}
 
 app = FastAPI(title="Mi TradingView")
@@ -83,7 +83,48 @@ async def kraken_ticker(symbol: str):
     }
 
 
+def month_start(t: int) -> int:
+    """Inicio (UTC) del mes al que pertenece el tiempo t, en segundos."""
+    d = datetime.fromtimestamp(t, timezone.utc)
+    return int(datetime(d.year, d.month, 1, tzinfo=timezone.utc).timestamp())
+
+
+def merge_candles(days: list, t: int) -> dict:
+    """Junta velas diarias (en orden) en una sola vela con tiempo t."""
+    return {
+        "time": t,
+        "open": days[0]["open"],
+        "high": max(d["high"] for d in days),
+        "low": min(d["low"] for d in days),
+        "close": days[-1]["close"],
+        "volume": sum(d["volume"] for d in days),
+    }
+
+
+async def kraken_monthly(symbol: str, limit: int):
+    days = await kraken_klines(symbol, "1d", 720)
+    months = {}
+    for d in days:
+        months.setdefault(month_start(d["time"]), []).append(d)
+    # Si el historial empieza a mitad de mes, ese primer mes saldría incompleto: se descarta
+    if days and days[0]["time"] != month_start(days[0]["time"]):
+        months.pop(month_start(days[0]["time"]))
+    return [merge_candles(v, t) for t, v in months.items()][-limit:]
+
+
+async def kraken_monthly_stream(symbol: str):
+    """Vela mensual en vivo: días ya transcurridos del mes (REST) + día en curso (WebSocket)."""
+    days = {d["time"]: d for d in await kraken_klines(symbol, "1d", 31)}
+    async for day in kraken_stream(symbol, "1d"):
+        month = month_start(day["time"])
+        days[day["time"]] = day
+        days = {t: d for t, d in days.items() if month_start(t) == month}
+        yield {**merge_candles([days[t] for t in sorted(days)], month), "closed": False}
+
+
 async def kraken_klines(symbol: str, interval: str, limit: int):
+    if interval == "1M":
+        return await kraken_monthly(symbol, limit)
     cfg = EXTRA[symbol]
     result = await kraken_get("OHLC", {"pair": cfg["rest"], "interval": KRAKEN_INTERVALS[interval]})
     rows = first_pair(result) or []
@@ -267,7 +308,7 @@ async def kline_stream(ws: WebSocket, symbol: str, interval: str):
     await ws.accept()
     symbol = symbol.upper()
     if symbol in EXTRA:
-        source = kraken_stream(symbol, interval)
+        source = kraken_monthly_stream(symbol) if interval == "1M" else kraken_stream(symbol, interval)
     elif symbol in await get_tradfi():
         source = binance_stream(symbol, interval, FUTURES_WS)
     else:
