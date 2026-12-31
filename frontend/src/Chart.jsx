@@ -4,7 +4,7 @@ import { ma } from "./indicators/ma.js";
 import { computeSqueeze, runningMax, squeezeHistogramData, squeezeZeroData } from "./indicators/squeeze.js";
 import { computeADX, adxSeriesData } from "./indicators/adx.js";
 import DrawingLayer from "./DrawingLayer.jsx";
-import { computeSignals, signalMarkers, backtest, FILTER_NAMES } from "./signals/bullish.js";
+import { computeSignals, signalMarkers, backtest, demandZones, FILTER_NAMES } from "./signals/bullish.js";
 import { priceDigits } from "./format.js";
 
 const UP = "#2fbf9b";
@@ -28,6 +28,8 @@ export default function Chart({
   settingsRef.current = settings;
   const [api, setApi] = useState(null);
   const sigRef = useRef([]);
+  const zonesRef = useRef([]);
+  const zoneCanvasRef = useRef(null);
   const [sigInfo, setSigInfo] = useState(null);
 
   // Calcula los puntos de las 4 medias (con color por punto si la tendencia está activa)
@@ -121,6 +123,7 @@ export default function Chart({
     if (!s) return;
     const st = settingsRef.current;
     const c = candlesRef.current;
+    zonesRef.current = st.signal.showZones ? demandZones(c, st.signal).filter((z) => z.end === Infinity) : [];
     if (!st.signal.on || !c.length) {
       sigRef.current = [];
       s.candle.setMarkers([]);
@@ -212,6 +215,44 @@ export default function Chart({
     return () => { chart.remove(); seriesRef.current = null; setApi(null); };
   }, []);
 
+  // Zonas de demanda: canvas propio, debajo de la capa de dibujos
+  useEffect(() => {
+    if (!api) return;
+    let raf;
+    const draw = () => {
+      raf = requestAnimationFrame(draw);
+      const cv = zoneCanvasRef.current;
+      if (!cv) return;
+      const dpr = window.devicePixelRatio || 1;
+      const w = cv.clientWidth, h = cv.clientHeight;
+      if (cv.width !== Math.round(w * dpr) || cv.height !== Math.round(h * dpr)) {
+        cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr);
+      }
+      const ctx = cv.getContext("2d");
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.clearRect(0, 0, w, h);
+      const { sqz, adx } = settingsRef.current;
+      const ts = api.chart.timeScale();
+      const right = w - api.chart.priceScale("right").width();
+      const bottom = (h - ts.height()) * (sqz.on || adx.on ? 0.68 : 1);
+      ctx.save();
+      ctx.beginPath(); ctx.rect(0, 0, right, bottom); ctx.clip();
+      for (const z of zonesRef.current) {
+        const x = ts.logicalToCoordinate(z.i);
+        const y1 = api.series.priceToCoordinate(z.hi);
+        const y2 = api.series.priceToCoordinate(z.lo);
+        if (x == null || y1 == null || y2 == null || x > right) continue;
+        ctx.fillStyle = "#2fbf9b1f";
+        ctx.fillRect(x, y1, right - x, Math.max(y2 - y1, 1));
+        ctx.strokeStyle = "#2fbf9b80";
+        ctx.strokeRect(x, y1, right - x, Math.max(y2 - y1, 1));
+      }
+      ctx.restore();
+    };
+    draw();
+    return () => cancelAnimationFrame(raf);
+  }, [api]);
+
   // 2) Datos históricos + stream en vivo al cambiar símbolo o intervalo
   useEffect(() => {
     if (!api) return;
@@ -296,6 +337,7 @@ export default function Chart({
   return (
     <div ref={wrapRef} className={"chart-wrap" + (tool !== "cursor" ? " tool-active" : "")}>
       <div ref={boxRef} className="chart" />
+      <canvas ref={zoneCanvasRef} style={{ position: "absolute", left: 0, top: 0, width: "100%", height: "100%", pointerEvents: "none", zIndex: 5 }} />
       {sigInfo && settings.signal.on && settings.signal.showStats && <SignalBadge info={sigInfo} />}
       {api && (
         <DrawingLayer

@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { MA_TYPES } from "./indicators/ma.js";
 import { DEFAULTS } from "./settings.js";
+import { SIGNAL_DEFAULTS } from "./signals/bullish.js";
 
 // Input numérico que deja borrar y reescribir sin saltar de valor
 function Num({ value, onChange, min = 1, max = 5000, label }) {
@@ -33,7 +34,7 @@ export default function SettingsPanel({ settings, onChange, onClose }) {
   const sqz = settings.sqz;
   const adx = settings.adx;
   const setSIG = (patch) => onChange({ ...settings, signal: { ...settings.signal, ...patch } });
-  const sig = settings.signal;
+  const sig = { ...SIGNAL_DEFAULTS, ...settings.signal };
 
   return (
     <div className="panel" role="dialog" aria-label="Indicadores">
@@ -174,9 +175,20 @@ export default function SettingsPanel({ settings, onChange, onClose }) {
           <input type="checkbox" checked={sig.showStats} onChange={(e) => setSIG({ showStats: e.target.checked })} />
           Mostrar filtros y backtest en la gráfica
         </label>
+        <label className="check">
+          <input type="checkbox" checked={sig.showZones} onChange={(e) => setSIG({ showZones: e.target.checked })} />
+          Dibujar zonas de demanda activas
+        </label>
         <div className="form">
-          <label>F1 barras de squeeze<Num value={sig.sqzBars} min={1} max={50} label="Barras squeeze" onChange={(n) => setSIG({ sqzBars: n })} /></label>
-                    <label>F2 condición del ADX
+          <label>F1 entrada del squeeze
+            <select value={sig.sqzMode} onChange={(e) => setSIG({ sqzMode: e.target.value })}>
+              <option value="brake">la caída pierde fuerza</option>
+              <option value="dark">primera barra oscura</option>
+            </select>
+          </label>
+          <label>F1 frenado % (menor = más exigente)<Num value={sig.brakePct} min={1} max={100} label="Frenado" onChange={(n) => setSIG({ brakePct: n })} /></label>
+          <label>F1 barras oscuras (modo "oscura")<Num value={sig.sqzBars} min={1} max={50} label="Barras squeeze" onChange={(n) => setSIG({ sqzBars: n })} /></label>
+          <label>F2 condición del ADX
             <select value={sig.adxMode} onChange={(e) => setSIG({ adxMode: e.target.value })}>
               <option value="falling">va bajando</option>
               <option value="turn">gira a la baja</option>
@@ -184,21 +196,11 @@ export default function SettingsPanel({ settings, onChange, onClose }) {
             </select>
           </label>
           <label>F2 valor (solo modo "menor que")<Num value={sig.adxMax} min={1} max={100} label="ADX máximo" onChange={(n) => setSIG({ adxMax: n })} /></label>
-          <label>Tipo de media (F3/F5)
-            <select value={sig.maType} onChange={(e) => setSIG({ maType: e.target.value })}>
-              {MA_TYPES.map((t) => <option key={t}>{t}</option>)}
-            </select>
-          </label>
-          <label>Período de media (F3/F5)<Num value={sig.maPeriod} min={2} max={500} label="Período media" onChange={(n) => setSIG({ maPeriod: n })} /></label>
-          <label>F4 velas del perfil<Num value={sig.nodeLookback} min={20} max={1000} label="Velas perfil" onChange={(n) => setSIG({ nodeLookback: n })} /></label>
-          <label>F4 filas<Num value={sig.nodeRows} min={10} max={170} label="Filas perfil" onChange={(n) => setSIG({ nodeRows: n })} /></label>
-          <label>F4 nodo mínimo (% del POC)<Num value={sig.nodeMinPct} min={1} max={100} label="Nodo mínimo" onChange={(n) => setSIG({ nodeMinPct: n })} /></label>
-          <label>F4 distancia máx. % (0 = sin límite)<Num value={sig.nodeMaxDist} min={0} max={100} label="Distancia máxima" onChange={(n) => setSIG({ nodeMaxDist: n })} /></label>
+          <label>F3 velas a cada lado<Num value={sig.pivotBars} min={2} max={100} label="Velas a cada lado" onChange={(n) => setSIG({ pivotBars: n })} /></label>
+          <label>F3 impulso mínimo (ATR)<Num value={sig.impulseAtr} min={0.5} max={20} label="Impulso mínimo" onChange={(n) => setSIG({ impulseAtr: n })} /></label>
+          <label>F3 cercanía (ATR)<Num value={sig.nearAtr} min={0} max={5} label="Cercanía" onChange={(n) => setSIG({ nearAtr: n })} /></label>
+          <label>F3 toque en las últimas N velas<Num value={sig.touchBars} min={1} max={50} label="Velas de toque" onChange={(n) => setSIG({ touchBars: n })} /></label>
         </div>
-        <label className="check">
-          <input type="checkbox" checked={sig.slope} onChange={(e) => setSIG({ slope: e.target.checked })} />
-          F5: exigir además pendiente positiva de la media
-        </label>
       </section>
 
       <button className="reset" onClick={() => onChange(DEFAULTS)}>Restaurar valores</button>

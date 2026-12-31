@@ -1,7 +1,6 @@
 // src/signals/bullish.js
 // Motor puro de la señal alcista. No toca la gráfica: recibe velas + ajustes y devuelve, vela por vela,
 // qué filtros se cumplen. Reutiliza los indicadores ya existentes.
-import { ma } from "../indicators/ma.js";
 import { computeSqueeze } from "../indicators/squeeze.js";
 import { computeADX } from "../indicators/adx.js";
 
@@ -9,109 +8,117 @@ export const SIGNAL_DEFAULTS = {
   on: false,
   showStats: true,
   color: "#00e676",
-  // F1: barras consecutivas de momentum negativo que va subiendo (rojo claro)
-  sqzBars: 1,
-  // F2: ADX actual por debajo de este valor
+  // F1: squeeze. "brake" = la caída pierde fuerza (entrada temprana); "dark" = primera barra oscura
+  sqzMode: "brake",
+  brakePct: 70, // frenado: la barra baja como máximo este % de lo que bajó la anterior
+  sqzBars: 1, // modo "dark": barras consecutivas de momentum negativo que sube
+  // F2: ADX
   adxMax: 23,
   adxMode: "falling",
-  // F3 y F5: precio sobre esta media (F5 puede exigir además pendiente positiva)
-  maType: "EMA",
-  maPeriod: 100,
-  slope: false,
-  slopeBars: 5,
-  // F4: nodos de volumen locales del perfil
-  nodeLookback: 200,
-  nodeRows: 100,
-  nodeMinPct: 40, // un nodo debe tener al menos este % del volumen del POC
-  nodeMaxDist: 0, // % máximo de distancia al nodo (0 = sin límite)
+  // F3: zonas de demanda (velas de decisión)
+  showZones: false,
+  pivotBars: 10, // la vela tiene el mínimo más bajo de N velas antes y N después
+  impulseAtr: 3, // después el precio debe subir al menos N veces el ATR
+  nearAtr: 0.25, // qué tan cerca de la zona cuenta como "toque", en ATR
+  touchBars: 3, // el toque de una vela roja puede haber ocurrido en las últimas N velas
 };
 
 export const HORIZONS = [8, 12]; // velas hacia adelante que se miden en el backtest
-export const FILTER_NAMES = ["Squeeze", "ADX", "Sobre MA", "Sobre nodo", "Tendencia"];
+export const FILTER_NAMES = ["Squeeze", "ADX", "Zona demanda"];
 
-// Precios (centro de fila) de los nodos de volumen locales, sin incluir el POC.
-// Usa solo velas hasta `end` (sin mirar el futuro).
-function volumeNodes(c, end, o) {
-  const start = Math.max(0, end - o.nodeLookback + 1);
-  let lo = Infinity, hi = -Infinity;
-  for (let k = start; k <= end; k++) {
-    if (c[k].low < lo) lo = c[k].low;
-    if (c[k].high > hi) hi = c[k].high;
-  }
-  const rows = o.nodeRows;
-  const step = (hi - lo) / rows;
-  if (!(step > 0)) return [];
-  const vols = new Array(rows).fill(0);
-  for (let k = start; k <= end; k++) {
-    const { high, low, volume } = c[k];
-    const a = Math.min(rows - 1, Math.floor((low - lo) / step));
-    const b = Math.min(rows - 1, Math.floor((high - lo) / step));
-    const range = high - low;
-    if (range <= 0 || a === b) { vols[a] += volume; continue; }
-    for (let r = a; r <= b; r++) {
-      const rLo = lo + r * step;
-      const ov = Math.min(high, rLo + step) - Math.max(low, rLo);
-      if (ov > 0) vols[r] += (volume * ov) / range; // reparto proporcional al solape
-    }
-  }
-  let poc = 0;
-  for (let r = 1; r < rows; r++) if (vols[r] > vols[poc]) poc = r;
-  const minVol = (vols[poc] * o.nodeMinPct) / 100;
-  const w = Math.max(2, Math.round(rows * 0.03));
-  const nodes = [];
-  for (let r = 0; r < rows; r++) {
-    if (r === poc || vols[r] < minVol) continue;
-    let peak = true;
-    for (let j = Math.max(0, r - w); j <= Math.min(rows - 1, r + w); j++) {
-      if (j === r) continue;
-      if (j < r ? vols[j] >= vols[r] : vols[j] > vols[r]) { peak = false; break; }
-    }
-    if (peak) nodes.push(lo + (r + 0.5) * step);
-  }
-  return nodes;
+// ATR simple de 14 velas
+function atr14(c) {
+  const tr = c.map((k, i) =>
+    i ? Math.max(k.high - k.low, Math.abs(k.high - c[i - 1].close), Math.abs(k.low - c[i - 1].close)) : k.high - k.low
+  );
+  let sum = 0;
+  return tr.map((v, i) => {
+    sum += v;
+    if (i >= 14) sum -= tr[i - 14];
+    return sum / Math.min(i + 1, 14);
+  });
 }
 
-// Devuelve un array alineado con las velas: null (sin datos) o { f: [f1..f5], pass }.
+// Zonas de demanda: { i, lo, hi, from, end }.
+// i = vela de decisión, from = primera vela en la que ya se conocía la zona (sin mirar el futuro),
+// end = vela cuyo cierre la rompió (Infinity si sigue activa).
+export function demandZones(c, signal) {
+  const o = { ...SIGNAL_DEFAULTS, ...signal };
+  const L = o.pivotBars;
+  const atr = atr14(c);
+  const zones = [];
+  for (let i = L; i + L < c.length; i++) {
+    const lo = c[i].low;
+    let pivot = true;
+    for (let k = i - L; k <= i + L && pivot; k++) {
+      if (k < i && c[k].low <= lo) pivot = false;
+      if (k > i && c[k].low < lo) pivot = false;
+    }
+    if (!pivot) continue;
+    // confirmación: impulso alcista sin haber cerrado por debajo
+    let from = null;
+    for (let k = i + 1; k < c.length && k <= i + L * 5; k++) {
+      if (c[k].close < lo) break;
+      if (c[k].high - lo >= o.impulseAtr * atr[i]) { from = Math.max(k, i + L); break; }
+    }
+    if (from == null) continue;
+    let end = Infinity;
+    for (let k = i + 1; k < c.length; k++) if (c[k].close < lo) { end = k; break; }
+    if (end <= from) continue;
+    zones.push({ i, lo, hi: Math.max(c[i].open, c[i].close), from, end });
+  }
+  return zones;
+}
+
+// ¿Una vela roja reciente llegó a una zona vigente, y el precio todavía no la ha perdido?
+function touchesZone(c, i, zones, atr, o) {
+  return zones.some((z) => {
+    if (i >= z.end) return false;
+    for (let k = Math.max(z.from + 1, i - o.touchBars + 1); k <= i; k++) {
+      const red = c[k].close < c[k].open;
+      if (red && c[k].low <= z.hi + o.nearAtr * atr[k] && c[k].close >= z.lo) return true;
+    }
+    return false;
+  });
+}
+
+// Devuelve un array alineado con las velas: null (sin datos) o { f: [f1, f2, f3], pass }.
 // onlyLast: evalúa solo la última vela (para cada tick en vivo).
-// Para ahorrar cálculo, el perfil (F4) solo se calcula si F1, F2, F3 y F5 pasan, salvo en la última vela.
 export function computeSignals(c, settings, onlyLast = false) {
-  const o = settings.signal;
+  const o = { ...SIGNAL_DEFAULTS, ...settings.signal };
   const n = c.length;
   const res = new Array(n).fill(null);
   if (!n) return res;
 
   const mom = computeSqueeze(c, settings.sqz).mom;
   const adx = computeADX(c, settings.adx).adx;
-  const avg = ma(o.maType, c, o.maPeriod);
+  const atr = atr14(c);
+  const zones = demandZones(c, o);
 
-  // Racha de barras con momentum negativo que sube (rojo claro)
+  // Racha de barras con momentum negativo que sube (rojo oscuro)
   const run = new Array(n).fill(0);
   for (let i = 1; i < n; i++) {
     if (mom[i] != null && mom[i - 1] != null && mom[i] < 0 && mom[i] > mom[i - 1]) run[i] = run[i - 1] + 1;
   }
+  // Momentum negativo que todavía baja, pero mucho menos que la barra anterior
+  const braking = (i) => {
+    if (i < 2 || mom[i - 2] == null || !(mom[i] < 0)) return false;
+    const now = mom[i - 1] - mom[i];
+    const before = mom[i - 2] - mom[i - 1];
+    return before > 0 && now >= 0 && now <= (before * o.brakePct) / 100;
+  };
 
   for (let i = onlyLast ? n - 1 : 0; i < n; i++) {
-    if (mom[i] == null || adx[i] == null || avg[i] == null) continue;
-    const price = c[i].close;
-    const f1 = run[i] >= o.sqzBars;
-        let f2;
+    if (mom[i] == null || adx[i] == null) continue;
+    // en modo temprano, si no hubo frenado, todavía vale la primera barra oscura
+    const f1 = o.sqzMode === "dark" ? run[i] >= o.sqzBars : braking(i) || run[i] === 1;
+    let f2;
     if (o.adxMode === "below") f2 = adx[i] < o.adxMax;
     else if (o.adxMode === "turn")
       f2 = i >= 2 && adx[i - 1] != null && adx[i - 2] != null && adx[i - 1] > adx[i - 2] && adx[i] < adx[i - 1];
     else f2 = i >= 1 && adx[i - 1] != null && adx[i] < adx[i - 1];
-    const f3 = price > avg[i];
-    let f5 = f3;
-    if (f5 && o.slope) {
-      const j = i - o.slopeBars;
-      f5 = j >= 0 && avg[j] != null && avg[i] > avg[j];
-    }
-    let f4 = false;
-    if (i === n - 1 || (f1 && f2 && f3 && f5)) {
-      let near = -Infinity;
-      for (const p of volumeNodes(c, i, o)) if (p < price && p > near) near = p;
-      f4 = near > -Infinity && (o.nodeMaxDist <= 0 || ((price - near) / price) * 100 <= o.nodeMaxDist);
-    }
-    res[i] = { f: [f1, f2, f3, f4, f5], pass: f1 && f2 && f3 && f4 && f5 };
+    const f3 = touchesZone(c, i, zones, atr, o);
+    res[i] = { f: [f1, f2, f3], pass: f1 && f2 && f3 };
   }
   return res;
 }
