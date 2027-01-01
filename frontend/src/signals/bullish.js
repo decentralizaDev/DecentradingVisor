@@ -2,7 +2,6 @@
 // Motor puro de la señal alcista. No toca la gráfica: recibe velas + ajustes y devuelve, vela por vela,
 // qué filtros se cumplen. Reutiliza los indicadores ya existentes.
 import { computeSqueeze } from "../indicators/squeeze.js";
-import { computeADX } from "../indicators/adx.js";
 
 export const SIGNAL_DEFAULTS = {
   on: false,
@@ -12,19 +11,16 @@ export const SIGNAL_DEFAULTS = {
   sqzMode: "brake",
   brakePct: 70, // frenado: la barra baja como máximo este % de lo que bajó la anterior
   sqzBars: 1, // modo "dark": barras consecutivas de momentum negativo que sube
-  // F2: ADX
-  adxMax: 23,
-  adxMode: "falling",
-  // F3: zonas de demanda (velas de decisión)
+  // F2: zonas de demanda (velas de decisión)
   showZones: false,
-  pivotBars: 10, // la vela tiene el mínimo más bajo de N velas antes y N después
-  impulseAtr: 3, // después el precio debe subir al menos N veces el ATR
+  pivotBars: 4, // la vela tiene el mínimo más bajo de N velas antes y N después
+  impulseAtr: 2, // después el precio debe subir al menos N veces el ATR
   nearAtr: 0.25, // qué tan cerca de la zona cuenta como "toque", en ATR
   touchBars: 3, // el toque de una vela roja puede haber ocurrido en las últimas N velas
 };
 
 export const HORIZONS = [8, 12]; // velas hacia adelante que se miden en el backtest
-export const FILTER_NAMES = ["Squeeze", "ADX", "Zona demanda"];
+export const FILTER_NAMES = ["Squeeze", "Zona demanda"];
 
 // ATR simple de 14 velas
 function atr14(c) {
@@ -82,7 +78,7 @@ function touchesZone(c, i, zones, atr, o) {
   });
 }
 
-// Devuelve un array alineado con las velas: null (sin datos) o { f: [f1, f2, f3], pass }.
+// Devuelve un array alineado con las velas: null (sin datos) o { f: [squeeze, zona], pass }.
 // onlyLast: evalúa solo la última vela (para cada tick en vivo).
 export function computeSignals(c, settings, onlyLast = false) {
   const o = { ...SIGNAL_DEFAULTS, ...settings.signal };
@@ -91,7 +87,6 @@ export function computeSignals(c, settings, onlyLast = false) {
   if (!n) return res;
 
   const mom = computeSqueeze(c, settings.sqz).mom;
-  const adx = computeADX(c, settings.adx).adx;
   const atr = atr14(c);
   const zones = demandZones(c, o);
 
@@ -109,16 +104,11 @@ export function computeSignals(c, settings, onlyLast = false) {
   };
 
   for (let i = onlyLast ? n - 1 : 0; i < n; i++) {
-    if (mom[i] == null || adx[i] == null) continue;
+    if (mom[i] == null) continue;
     // en modo temprano, si no hubo frenado, todavía vale la primera barra oscura
     const f1 = o.sqzMode === "dark" ? run[i] >= o.sqzBars : braking(i) || run[i] === 1;
-    let f2;
-    if (o.adxMode === "below") f2 = adx[i] < o.adxMax;
-    else if (o.adxMode === "turn")
-      f2 = i >= 2 && adx[i - 1] != null && adx[i - 2] != null && adx[i - 1] > adx[i - 2] && adx[i] < adx[i - 1];
-    else f2 = i >= 1 && adx[i - 1] != null && adx[i] < adx[i - 1];
-    const f3 = touchesZone(c, i, zones, atr, o);
-    res[i] = { f: [f1, f2, f3], pass: f1 && f2 && f3 };
+    const f2 = touchesZone(c, i, zones, atr, o);
+    res[i] = { f: [f1, f2], pass: f1 && f2 };
   }
   return res;
 }

@@ -1,6 +1,7 @@
 """Backend: proxy REST + relay WebSocket hacia Binance (datos públicos, sin API key).
 Acciones, ETFs, oro, petróleo, etc. salen de Binance Futures (contratos "TradFi").
-Los pares que Binance no lista (por ejemplo Monero) se piden a Kraken, también público."""
+Los pares que Binance no lista (por ejemplo Monero) se piden a Kraken, también público.
+El índice del dólar (DXY) se pide a Yahoo Finance."""
 import asyncio
 import json
 import time
@@ -174,6 +175,97 @@ async def kraken_stream(symbol: str, interval: str):
                 }
 
 
+# ---------- Yahoo Finance (índices: DXY) ----------
+# API no oficial: puede cambiar o bloquear peticiones. Por eso todo pasa por una caché de 60 s.
+
+YAHOO_REST = "https://query1.finance.yahoo.com/v8/finance/chart"
+YAHOO = {"DXY": "DX-Y.NYB"}  # símbolo del frontend: ticker de Yahoo
+YAHOO_TTL = 60
+# intervalo: (intervalo que se pide a Yahoo, días de historial, segundos por vela). 4h, 1w y 1M se agrupan aquí
+YAHOO_INTERVALS = {
+    "1m": ("1m", 7, 60), "5m": ("5m", 59, 300), "15m": ("15m", 59, 900), "30m": ("30m", 59, 1800),
+    "1h": ("1h", 729, 3600), "4h": ("1h", 729, 14400),
+    "1d": ("1d", 7300, 86400), "1w": ("1d", 7300, 86400), "1M": ("1d", 7300, 86400),
+}
+yahoo_cache = {}  # {(símbolo, intervalo de Yahoo): (expira, velas, error)}
+
+
+async def yahoo_fetch(symbol: str, source: str, days: int) -> list:
+    """Velas tal como las da Yahoo. Si falla, devuelve las últimas guardadas y no reintenta hasta pasado el TTL."""
+    key = (symbol, source)
+    expires, rows, error = yahoo_cache.get(key, (0.0, [], None))
+    if time.time() >= expires:
+        try:
+            now = int(time.time())
+            r = await client.get(
+                f"{YAHOO_REST}/{YAHOO[symbol]}",
+                params={"interval": source, "period1": now - days * 86400, "period2": now},
+                headers={"User-Agent": "Mozilla/5.0"},
+            )
+            r.raise_for_status()
+            result = r.json()["chart"]["result"][0]
+            offset = result["meta"].get("gmtoffset", 0)
+            q = result["indicators"]["quote"][0]
+            new = []
+            for i, t in enumerate(result.get("timestamp", [])):
+                o, h, l, c = (q[k][i] for k in ("open", "high", "low", "close"))
+                if None in (o, h, l, c):  # Yahoo deja huecos con null
+                    continue
+                if source == "1d":  # la fecha de la bolsa, a las 00:00 UTC
+                    t = (t + offset) // 86400 * 86400
+                new.append({"time": t, "open": o, "high": h, "low": l, "close": c, "volume": 0.0})
+            if not new:
+                raise ValueError("Yahoo no devolvió velas")
+            rows, error = new, None
+        except Exception as e:
+            error = str(e) or type(e).__name__
+        yahoo_cache[key] = (time.time() + YAHOO_TTL, rows, error)
+    if not rows:
+        raise HTTPException(502, f"Yahoo: {error}")
+    return rows
+
+
+def week_start(t: int) -> int:
+    """Lunes 00:00 UTC de la semana de t (el 1/1/1970 fue jueves)."""
+    return t - (t + 3 * 86400) % (7 * 86400)
+
+
+async def yahoo_klines(symbol: str, interval: str, limit: int) -> list:
+    source, days, step = YAHOO_INTERVALS[interval]
+    groups = {}
+    for k in await yahoo_fetch(symbol, source, days):
+        t = k["time"]
+        if interval == "1M":
+            t = month_start(t)
+        elif interval == "1w":
+            t = week_start(t)
+        else:  # también junta la "vela" suelta con la hora actual que Yahoo agrega al final
+            t -= t % step
+        groups.setdefault(t, []).append(k)
+    return [merge_candles(v, t) for t, v in sorted(groups.items())][-limit:]
+
+
+async def yahoo_ticker(symbol: str):
+    days = await yahoo_klines(symbol, "1d", 2)
+    price, prev = days[-1]["close"], days[0]["close"]
+    return {"symbol": symbol, "price": price, "change": (price / prev - 1) * 100}
+
+
+async def yahoo_stream(symbol: str, interval: str):
+    """Sin WebSocket: se consulta cada 60 s y se envían la última vela y las nuevas."""
+    last_time = None
+    while True:
+        try:
+            candles = await yahoo_klines(symbol, interval, 5)
+            for k in candles:
+                if k["time"] >= (candles[-1]["time"] if last_time is None else last_time):
+                    last_time = k["time"]
+                    yield {**k, "closed": False}
+        except HTTPException:
+            pass
+        await asyncio.sleep(YAHOO_TTL)
+
+
 # ---------- Binance Futures (TradFi) ----------
 
 tradfi_cache = {"data": {}, "expires": 0.0, "error": None}
@@ -254,6 +346,12 @@ async def symbols():
         except Exception:
             pass  # si Kraken falla o el par no existe, simplemente no aparece en la lista
 
+    for sym in YAHOO:
+        try:
+            out.append({**await yahoo_ticker(sym), "type": "materias"})
+        except Exception:
+            pass  # si Yahoo falla, no aparece en la lista (ver /api/status)
+
     if tradfi:
         try:
             f = await client.get(f"{FUTURES_REST}/ticker/24hr")
@@ -267,9 +365,15 @@ async def symbols():
 
 @app.get("/api/status")
 async def status():
-    """Diagnóstico: dice si el servidor puede usar Binance Futures."""
+    """Diagnóstico: dice si el servidor puede usar Binance Futures y Yahoo."""
     tradfi = await get_tradfi()
-    return {"tradfi_symbols": len(tradfi), "error": tradfi_cache["error"]}
+    try:
+        days = await yahoo_klines("DXY", "1d", 1000)
+    except HTTPException:
+        days = []
+    error = yahoo_cache.get(("DXY", "1d"), (0, [], None))[2]
+    yahoo = {"ok": bool(days) and not error, "candles": len(days), "last": days[-1] if days else None, "error": error}
+    return {"tradfi_symbols": len(tradfi), "error": tradfi_cache["error"], "yahoo": yahoo}
 
 
 @app.get("/api/klines")
@@ -279,6 +383,8 @@ async def klines(symbol: str = "BTCUSDT", interval: str = "1h", limit: int = 500
     symbol = symbol.upper()
     if symbol in EXTRA:
         return await kraken_klines(symbol, interval, min(limit, 1000))
+    if symbol in YAHOO:
+        return await yahoo_klines(symbol, interval, min(limit, 1000))
     base = FUTURES_REST if symbol in await get_tradfi() else BINANCE_REST
     r = await client.get(
         f"{base}/klines",
@@ -309,6 +415,8 @@ async def kline_stream(ws: WebSocket, symbol: str, interval: str):
     symbol = symbol.upper()
     if symbol in EXTRA:
         source = kraken_monthly_stream(symbol) if interval == "1M" else kraken_stream(symbol, interval)
+    elif symbol in YAHOO:
+        source = yahoo_stream(symbol, interval)
     elif symbol in await get_tradfi():
         source = binance_stream(symbol, interval, FUTURES_WS)
     else:

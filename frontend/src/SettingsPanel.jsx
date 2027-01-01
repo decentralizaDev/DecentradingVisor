@@ -188,18 +188,10 @@ export default function SettingsPanel({ settings, onChange, onClose }) {
           </label>
           <label>F1 frenado % (menor = más exigente)<Num value={sig.brakePct} min={1} max={100} label="Frenado" onChange={(n) => setSIG({ brakePct: n })} /></label>
           <label>F1 barras oscuras (modo "oscura")<Num value={sig.sqzBars} min={1} max={50} label="Barras squeeze" onChange={(n) => setSIG({ sqzBars: n })} /></label>
-          <label>F2 condición del ADX
-            <select value={sig.adxMode} onChange={(e) => setSIG({ adxMode: e.target.value })}>
-              <option value="falling">va bajando</option>
-              <option value="turn">gira a la baja</option>
-              <option value="below">menor que el valor</option>
-            </select>
-          </label>
-          <label>F2 valor (solo modo "menor que")<Num value={sig.adxMax} min={1} max={100} label="ADX máximo" onChange={(n) => setSIG({ adxMax: n })} /></label>
-          <label>F3 velas a cada lado<Num value={sig.pivotBars} min={2} max={100} label="Velas a cada lado" onChange={(n) => setSIG({ pivotBars: n })} /></label>
-          <label>F3 impulso mínimo (ATR)<Num value={sig.impulseAtr} min={0.5} max={20} label="Impulso mínimo" onChange={(n) => setSIG({ impulseAtr: n })} /></label>
-          <label>F3 cercanía (ATR)<Num value={sig.nearAtr} min={0} max={5} label="Cercanía" onChange={(n) => setSIG({ nearAtr: n })} /></label>
-          <label>F3 toque en las últimas N velas<Num value={sig.touchBars} min={1} max={50} label="Velas de toque" onChange={(n) => setSIG({ touchBars: n })} /></label>
+          <label>F2 velas a cada lado<Num value={sig.pivotBars} min={2} max={100} label="Velas a cada lado" onChange={(n) => setSIG({ pivotBars: n })} /></label>
+          <label>F2 impulso mínimo (ATR)<Num value={sig.impulseAtr} min={0.5} max={20} label="Impulso mínimo" onChange={(n) => setSIG({ impulseAtr: n })} /></label>
+          <label>F2 cercanía (ATR)<Num value={sig.nearAtr} min={0} max={5} label="Cercanía" onChange={(n) => setSIG({ nearAtr: n })} /></label>
+          <label>F2 toque en las últimas N velas<Num value={sig.touchBars} min={1} max={50} label="Velas de toque" onChange={(n) => setSIG({ touchBars: n })} /></label>
         </div>
       </section>
 

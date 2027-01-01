@@ -81,7 +81,7 @@ export default function App() {
           {filtered.map((s) => (
             <li key={s.symbol}>
               <button className={s.symbol === symbol ? "row active" : "row"} onClick={() => setSymbol(s.symbol)}>
-                <span>{s.symbol.replace(/USDT$/, "")}<small>/USDT</small></span>
+                <span>{s.symbol.replace(/USDT$/, "")}{s.symbol.endsWith("USDT") && <small>/USDT</small>}</span>
                 <span className="num">{fmt(s.price)}</span>
                 <span className={s.change >= 0 ? "num pos" : "num neg"}>{s.change.toFixed(2)}%</span>
               </button>
