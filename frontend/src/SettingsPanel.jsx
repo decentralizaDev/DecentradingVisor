@@ -24,6 +24,29 @@ const Color = ({ value, onChange, label }) => (
   <input className="color-in" type="color" aria-label={label} value={value} onChange={(e) => onChange(e.target.value)} />
 );
 
+// Ajustes de F1 y F2: los mismos campos para las dos señales, cada una con sus valores
+function FilterFields({ values: v, set, fall, name }) {
+  const num = (key, text, min, max) => (
+    <label>{text}<Num value={v[key]} min={min} max={max} label={`${text} (${name})`} onChange={(n) => set({ [key]: n })} /></label>
+  );
+  return (
+    <div className="form">
+      <label>F1 entrada del squeeze
+        <select value={v.sqzMode} onChange={(e) => set({ sqzMode: e.target.value })}>
+          <option value="brake">{fall} pierde fuerza</option>
+          <option value="dark">primera barra oscura</option>
+        </select>
+      </label>
+      {num("brakePct", "F1 frenado % (menor = más exigente)", 1, 100)}
+      {num("sqzBars", 'F1 barras oscuras (modo "oscura")', 1, 50)}
+      {num("pivotBars", "F2 velas a cada lado", 2, 100)}
+      {num("impulseAtr", "F2 impulso mínimo (ATR)", 0.5, 20)}
+      {num("nearAtr", "F2 cercanía (ATR)", 0, 5)}
+      {num("touchBars", "F2 toque en las últimas N velas", 1, 50)}
+    </div>
+  );
+}
+
 export default function SettingsPanel({ settings, onChange, onClose }) {
   const setMA = (i, patch) =>
     onChange({ ...settings, ma: settings.ma.map((m, k) => (k === i ? { ...m, ...patch } : m)) });
@@ -35,6 +58,9 @@ export default function SettingsPanel({ settings, onChange, onClose }) {
   const adx = settings.adx;
   const setSIG = (patch) => onChange({ ...settings, signal: { ...settings.signal, ...patch } });
   const sig = { ...SIGNAL_DEFAULTS, ...settings.signal };
+
+  const setBEAR = (patch) => onChange({ ...settings, bear: { ...settings.bear, ...patch } });
+  const bear = settings.bear;
 
   return (
     <div className="panel" role="dialog" aria-label="Indicadores">
@@ -179,20 +205,25 @@ export default function SettingsPanel({ settings, onChange, onClose }) {
           <input type="checkbox" checked={sig.showZones} onChange={(e) => setSIG({ showZones: e.target.checked })} />
           Dibujar zonas de demanda activas
         </label>
-        <div className="form">
-          <label>F1 entrada del squeeze
-            <select value={sig.sqzMode} onChange={(e) => setSIG({ sqzMode: e.target.value })}>
-              <option value="brake">la caída pierde fuerza</option>
-              <option value="dark">primera barra oscura</option>
-            </select>
-          </label>
-          <label>F1 frenado % (menor = más exigente)<Num value={sig.brakePct} min={1} max={100} label="Frenado" onChange={(n) => setSIG({ brakePct: n })} /></label>
-          <label>F1 barras oscuras (modo "oscura")<Num value={sig.sqzBars} min={1} max={50} label="Barras squeeze" onChange={(n) => setSIG({ sqzBars: n })} /></label>
-          <label>F2 velas a cada lado<Num value={sig.pivotBars} min={2} max={100} label="Velas a cada lado" onChange={(n) => setSIG({ pivotBars: n })} /></label>
-          <label>F2 impulso mínimo (ATR)<Num value={sig.impulseAtr} min={0.5} max={20} label="Impulso mínimo" onChange={(n) => setSIG({ impulseAtr: n })} /></label>
-          <label>F2 cercanía (ATR)<Num value={sig.nearAtr} min={0} max={5} label="Cercanía" onChange={(n) => setSIG({ nearAtr: n })} /></label>
-          <label>F2 toque en las últimas N velas<Num value={sig.touchBars} min={1} max={50} label="Velas de toque" onChange={(n) => setSIG({ touchBars: n })} /></label>
-        </div>
+        <FilterFields values={sig} set={setSIG} fall="la caída" name="alcista" />
+      </section>
+
+      <section>
+        <h3>Señal bajista</h3>
+        <label className="check">
+          <input type="checkbox" checked={bear.on} onChange={(e) => setBEAR({ on: e.target.checked })} />
+          Marcar señal (flecha sobre la vela)
+          <Color value={bear.color} label="Color señal bajista" onChange={(c) => setBEAR({ color: c })} />
+        </label>
+        <label className="check">
+          <input type="checkbox" checked={bear.showStats} onChange={(e) => setBEAR({ showStats: e.target.checked })} />
+          Mostrar filtros y backtest en la gráfica
+        </label>
+        <label className="check">
+          <input type="checkbox" checked={bear.showZones} onChange={(e) => setBEAR({ showZones: e.target.checked })} />
+          Dibujar zonas de oferta activas
+        </label>
+        <FilterFields values={bear} set={setBEAR} fall="la subida" name="bajista" />
       </section>
 
       <button className="reset" onClick={() => onChange(DEFAULTS)}>Restaurar valores</button>

@@ -5,6 +5,7 @@ import { computeSqueeze, runningMax, squeezeHistogramData, squeezeZeroData } fro
 import { computeADX, adxSeriesData } from "./indicators/adx.js";
 import DrawingLayer from "./DrawingLayer.jsx";
 import { computeSignals, signalMarkers, backtest, demandZones, FILTER_NAMES } from "./signals/bullish.js";
+import { computeBearSignals, bearMarkers, bearBacktest, supplyZones } from "./signals/bearish.js";
 import { priceDigits } from "./format.js";
 
 const UP = "#2fbf9b";
@@ -31,6 +32,8 @@ export default function Chart({
   const zonesRef = useRef([]);
   const zoneCanvasRef = useRef(null);
   const [sigInfo, setSigInfo] = useState(null);
+  const bearRef = useRef([]);
+  const [bearInfo, setBearInfo] = useState(null);
 
   // Calcula los puntos de las 4 medias (con color por punto si la tendencia está activa)
   const buildPoints = () => {
@@ -116,37 +119,49 @@ export default function Chart({
     api.chart.priceScale("osc").applyOptions({ visible: false, scaleMargins: { top: 0.7, bottom: 0.02 } });
   };
 
-  // Señal alcista: marcadores en la gráfica + estado de los filtros + backtest.
+  // Señales alcista y bajista: zonas, marcadores, estado de los filtros y backtest.
   // lastOnly: en cada tick solo se reevalúa la última vela.
   const applySignals = (lastOnly = false) => {
     const s = seriesRef.current;
     if (!s) return;
     const st = settingsRef.current;
     const c = candlesRef.current;
-    zonesRef.current = st.signal.showZones ? demandZones(c, st.signal).filter((z) => z.end === Infinity) : [];
-    if (!st.signal.on || !c.length) {
-      sigRef.current = [];
-      s.candle.setMarkers([]);
-      setSigInfo(null);
-      return;
-    }
-    let res;
-    if (lastOnly && sigRef.current.length) {
-      res = sigRef.current;
-      while (res.length < c.length) res.push(null);
-      res[c.length - 1] = computeSignals(c, st, true)[c.length - 1];
-    } else {
-      res = computeSignals(c, st);
-    }
-    sigRef.current = res;
-    s.candle.setMarkers(signalMarkers(c, res, st.signal.color));
-    const last = res[c.length - 1];
-    const stats = lastOnly ? null : backtest(c, res);
-    setSigInfo((prev) => {
-      const key = last ? last.f.join() : "";
-      if (lastOnly && prev && prev.key === key) return prev;
-      return { key, last: last?.f ?? null, pass: !!last?.pass, stats: lastOnly ? prev?.stats ?? null : stats };
-    });
+    const active = (z) => z.end === Infinity;
+    zonesRef.current = [
+      ...(st.signal.showZones ? demandZones(c, st.signal).filter(active) : []),
+      ...(st.bear.showZones ? supplyZones(c, st.bear).filter(active).map((z) => ({ ...z, bear: true })) : []),
+    ];
+
+    const run = (on, ref, compute, markers, test, color, setInfo) => {
+      if (!on || !c.length) {
+        ref.current = [];
+        setInfo(null);
+        return [];
+      }
+      let res;
+      if (lastOnly && ref.current.length) {
+        res = ref.current;
+        while (res.length < c.length) res.push(null);
+        res[c.length - 1] = compute(c, st, true)[c.length - 1];
+      } else {
+        res = compute(c, st);
+      }
+      ref.current = res;
+      const last = res[c.length - 1];
+      const stats = lastOnly ? null : test(c, res);
+      setInfo((prev) => {
+        const key = last ? last.f.join() : "";
+        if (lastOnly && prev && prev.key === key) return prev;
+        return { key, last: last?.f ?? null, pass: !!last?.pass, stats: lastOnly ? prev?.stats ?? null : stats };
+      });
+      return markers(c, res, color);
+    };
+
+    const marks = [
+      ...run(st.signal.on, sigRef, computeSignals, signalMarkers, backtest, st.signal.color, setSigInfo),
+      ...run(st.bear.on, bearRef, computeBearSignals, bearMarkers, bearBacktest, st.bear.color, setBearInfo),
+    ];
+    s.candle.setMarkers(marks.sort((a, b) => a.time - b.time)); // la librería exige orden por fecha
   };
 
   // Puntos vacíos hacia el futuro (serie invisible) para que el eje muestre fechas
@@ -215,7 +230,7 @@ export default function Chart({
     return () => { chart.remove(); seriesRef.current = null; setApi(null); };
   }, []);
 
-  // Zonas de demanda: canvas propio, debajo de la capa de dibujos
+  // Zonas de demanda y oferta: canvas propio, debajo de la capa de dibujos
   useEffect(() => {
     if (!api) return;
     let raf;
@@ -242,9 +257,9 @@ export default function Chart({
         const y1 = api.series.priceToCoordinate(z.hi);
         const y2 = api.series.priceToCoordinate(z.lo);
         if (x == null || y1 == null || y2 == null || x > right) continue;
-        ctx.fillStyle = "#2fbf9b1f";
+        ctx.fillStyle = z.bear ? "#e8604c1f" : "#2fbf9b1f";
         ctx.fillRect(x, y1, right - x, Math.max(y2 - y1, 1));
-        ctx.strokeStyle = "#2fbf9b80";
+        ctx.strokeStyle = z.bear ? "#e8604c80" : "#2fbf9b80";
         ctx.strokeRect(x, y1, right - x, Math.max(y2 - y1, 1));
       }
       ctx.restore();
@@ -331,14 +346,21 @@ export default function Chart({
     seriesRef.current?.volume.applyOptions({ visible: settings.volume });
   }, [api, settings.volume]);
 
-  // 6) Señal alcista: recalcular al cambiar sus ajustes o los de los indicadores que usa
-  useEffect(() => { applySignals(); }, [api, settings.signal, settings.sqz, settings.adx]);
+  // 6) Señales: recalcular al cambiar sus ajustes o los de los indicadores que usa
+  useEffect(() => { applySignals(); }, [api, settings.signal, settings.bear, settings.sqz, settings.adx]);
 
   return (
     <div ref={wrapRef} className={"chart-wrap" + (tool !== "cursor" ? " tool-active" : "")}>
       <div ref={boxRef} className="chart" />
       <canvas ref={zoneCanvasRef} style={{ position: "absolute", left: 0, top: 0, width: "100%", height: "100%", pointerEvents: "none", zIndex: 5 }} />
-      {sigInfo && settings.signal.on && settings.signal.showStats && <SignalBadge info={sigInfo} />}
+      <div style={{ position: "absolute", left: 12, top: 10, zIndex: 20, pointerEvents: "none", display: "flex", flexDirection: "column", alignItems: "flex-start", gap: 6 }}>
+        {sigInfo && settings.signal.on && settings.signal.showStats && (
+          <SignalBadge info={sigInfo} title="Señal alcista" verb="sube" color={settings.signal.color} />
+        )}
+        {bearInfo && settings.bear.on && settings.bear.showStats && (
+          <SignalBadge info={bearInfo} title="Señal bajista" verb="baja" color={settings.bear.color} />
+        )}
+      </div>
       {api && (
         <DrawingLayer
           api={api} symbol={symbol} tool={tool} onToolChange={onToolChange}
@@ -351,23 +373,22 @@ export default function Chart({
 
 const pct = (x) => (x == null ? "–" : (x * 100).toFixed(1) + "%");
 
-function SignalBadge({ info }) {
+function SignalBadge({ info, title, verb, color }) {
   const { last, pass, stats } = info;
   const box = {
-    position: "absolute", left: 12, top: 10, zIndex: 20, pointerEvents: "none",
     background: "#10151ccc", border: "1px solid #222c38", borderRadius: 6, padding: "8px 10px",
     font: "11px IBM Plex Mono, monospace", color: "#8b97a6", lineHeight: 1.5,
   };
   const row = (label, s) =>
     s && s.n ? (
-      <div>{label} (n={s.n}): sube a +8: {pct(s.win1)} · a +12: {pct(s.win2)} · ret +12: {pct(s.ret2)} · máx: {pct(s.mfe)} · mín: {pct(s.mae)}</div>
+      <div>{label} (n={s.n}): {verb} a +8: {pct(s.win1)} · a +12: {pct(s.win2)} · ret +12: {pct(s.ret2)} · máx: {pct(s.mfe)} · mín: {pct(s.mae)}</div>
     ) : (
       <div>{label}: sin datos</div>
     );
   return (
     <div style={box}>
-      <div style={{ color: pass ? "#00e676" : "#8b97a6", fontWeight: 600 }}>
-        Señal alcista: {pass ? "ACTIVA" : "no"}
+      <div style={{ color: pass ? color : "#8b97a6", fontWeight: 600 }}>
+        {title}: {pass ? "ACTIVA" : "no"}
       </div>
       {last && (
         <div>

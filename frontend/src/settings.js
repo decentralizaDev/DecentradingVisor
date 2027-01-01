@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { SQZ_DEFAULTS } from "./indicators/squeeze.js";
 import { ADX_DEFAULTS } from "./indicators/adx.js";
 import { SIGNAL_DEFAULTS } from "./signals/bullish.js";
+import { BEAR_DEFAULTS } from "./signals/bearish.js";
 
 export const DEFAULTS = {
   ma: [
@@ -28,9 +29,14 @@ export const DEFAULTS = {
   },
   adx: { ...ADX_DEFAULTS },
   signal: { ...SIGNAL_DEFAULTS },
+  bear: { ...BEAR_DEFAULTS },
 };
 
 const KEY = "tv:settings";
+
+// Ajustes guardados antes de separar las señales: la bajista hereda los filtros que ya tenía la alcista
+const FILTER_KEYS = ["sqzMode", "brakePct", "sqzBars", "pivotBars", "impulseAtr", "nearAtr", "touchBars"];
+const filterParams = (o = {}) => Object.fromEntries(FILTER_KEYS.filter((k) => k in o).map((k) => [k, o[k]]));
 
 function load() {
   try {
@@ -49,6 +55,7 @@ function load() {
       },
       adx: { ...DEFAULTS.adx, ...(s.adx || {}) },
       signal: { ...DEFAULTS.signal, ...(s.signal || {}) },
+      bear: { ...DEFAULTS.bear, ...filterParams(s.signal), ...(s.bear || {}) },
 
     };
   } catch {
