@@ -49,7 +49,13 @@ export function makeView({ chart, series, getCandles, osc }) {
   const base = {
     x(time) {
       const c = getCandles();
-      return c.length ? ts.logicalToCoordinate(timeToLogical(c, time)) : null;
+      if (!c.length) return null;
+      // Lightweight Charts solo convierte índices enteros (con decimales devuelve 0, el borde
+      // izquierdo), así que se interpola entre las dos velas vecinas.
+      const l = timeToLogical(c, time);
+      const i = Math.floor(l);
+      const a = ts.logicalToCoordinate(i), b = ts.logicalToCoordinate(i + 1);
+      return a == null || b == null ? null : a + (b - a) * (l - i);
     },
     time(x) {
       const c = getCandles();
